@@ -1,7 +1,29 @@
 #######################################
 
-#__Date:__ 5-14-2026
+#__Date:__ 5-14-2026 (revised 12-7-2026)
 #__Author:__ John Lemas
+#
+# REVISION NOTES
+#  - Six sister lines per lineage are now modelled (line_ID, nested in lineage).
+#  - Design for treatment effects + interactions:
+#        ~ line_ID + DW + DW_D + DW_H
+#    where DW = 1 for drought plants, DW_D / DW_H = 1 for drought plants of
+#    lineage D / H. This is the full-rank equivalent of
+#        ~ line_ID + trt + lineage:trt
+#    (that literal formula is rank-deficient because line_ID already contains
+#    lineage, so DESeq2 refuses it). Coefficients:
+#        DW    = C DW vs C WW
+#        DW_D  = (D DW - D WW) - (C DW - C WW)
+#        DW_H  = (H DW - H WW) - (C DW - C WW)
+#  - Baseline lineage differences (D WW vs C WW, H WW vs C WW) come from a
+#    separate well-watered-only model, ~ lineage, so plants (not the 6 fixed
+#    lines) supply the error for the lineage comparison.
+#  - Duplicate libraries (the four *_BC samples = same plant as 1, 16, 62, 71)
+#    are summed into their original sample so each plant counts once.
+#  - New output: resLFC_trt_ctl.rds / sig_trt_ctl.txt (C DW vs C WW).
+#  - New output: master_results_all_contrasts.csv (all contrasts in one table).
+#  - File names of all pre-existing outputs are unchanged.
+
 # List of packages required
 packages <- c("DESeq2",
               "tidyverse")
@@ -18,13 +40,20 @@ for (package in packages) {
 
 # Set the working directory:
 message(">>> setting working directory")
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 drt_out <- "03_outputs/04_DESeq2/Drought_results"
 if (!dir.exists(drt_out)) {
   dir.create(drt_out, recursive = TRUE)
 }
 
-# ===========>------- Full dataset: design ~ gen + trt --------<=========== #
+# Set to FALSE to keep the *_BC libraries as separate samples (old behaviour)
+collapse_bc <- TRUE
+
+# Significance call used for every sig_*.txt file
+sig_padj <- 0.01
+sig_lfc  <- 2
+
+# ===========>------- Counts + metadata --------<=========== #
 
 # Import the counts data file
 message(">>> importing counts from featureCounts")
@@ -42,7 +71,6 @@ as.vector(metadata_full$name1)
 colnames(countsData) <- c("chr", "start", "stop", "strand", "length", as.vector(metadata_full$name1))
 
 ################### COUNT MATRIX INPUT ###################
-# Subset the countsData for just the samples
 # The drought study has 144 samples, and they should be
 # the last 144 to feed into featureCounts.
 
@@ -52,16 +80,13 @@ message(">>> subsetting full counts table to cts")
 head(countsData[,39:182])
 dim(countsData[,39:182])
 
-# Ensure that this will capture all of the data!
-# We only want the sample names and the counts for each gene
-# Save just the subset as an object called cts:
 cts <- as.matrix(countsData[,39:182])
 
-# Used -M --fraction in featurecounts to deal with multimapping, 
-# so wee need to round the counts data to whole numbers
+# Used -M --fraction in featurecounts to deal with multimapping,
+# so we need to round the counts data to whole numbers
 cts <- round(cts)
 
-message(">>> done. generate coldata from pinoxaden experiment metadata..")
+message(">>> done. generate coldata from drought experiment metadata..")
 
 # Row names and col names need to be identical between cts and metadata
 metadata <- read.table(file = "01_inputs/drought_metadata.txt", header = TRUE)
@@ -69,342 +94,227 @@ metadata <- read.table(file = "01_inputs/drought_metadata.txt", header = TRUE)
 rownames(metadata) <- metadata$name2
 
 # create DESeq2 input and designate factors
-# these variables can be used in plots later
-coldata <- metadata[,c("lineage","trt","rep", "date","batch","line","plate")]
-coldata$line <- as.factor(coldata$line)
-coldata$trt <- as.factor(coldata$trt)
-coldata$rep <- as.factor(coldata$rep)
-coldata$lineage <- as.factor(coldata$lineage)
-coldata$batch <- as.factor(coldata$batch)
-coldata$date <- as.factor(coldata$date)
-coldata$plate <- as.factor(coldata$plate)
-str(coldata)
-
-message(">>> done. double check row names and col names..")
+coldata <- metadata[,c("lineage","trt","rep","date","batch","line","plate")]
+coldata$line_ID <- factor(metadata$line)          # six sister lines per lineage
+coldata$line    <- NULL
+coldata$trt     <- factor(coldata$trt,     levels = c("WW","DW"))
+coldata$lineage <- factor(coldata$lineage, levels = c("C","D","H"))
+coldata$rep     <- as.factor(coldata$rep)
+coldata$batch   <- as.factor(coldata$batch)
+coldata$date    <- as.factor(coldata$date)
+coldata$plate   <- as.factor(coldata$plate)
 
 # Double check that row names and column names are identical:
-rownames(coldata)
-colnames(cts)
+stopifnot(all(rownames(coldata) == colnames(cts)))
 
-# double check naming before building dds
-all(rownames(coldata) == colnames(cts))
+# Lines must be nested in lineage (each line_ID belongs to exactly one lineage)
+stopifnot(all(rowSums(table(coldata$line_ID, coldata$lineage) > 0) == 1))
+
+# ---- Collapse duplicate libraries of the same plant (the *_BC samples) ----
+# name1 is the plant number; the BC libraries are "<plant>_BC".
+if (collapse_bc) {
+  plant <- sub("_BC$", "", as.character(metadata$name1))
+  names(plant) <- rownames(metadata)
+  grp <- factor(plant[colnames(cts)], levels = unique(plant[colnames(cts)]))
+  first_name <- colnames(cts)[!duplicated(grp)]
+  message(">>> summing ", sum(duplicated(grp)), " duplicate libraries into their original sample")
+
+  gene_ids <- rownames(cts)
+  cts <- vapply(levels(grp),
+                function(g) rowSums(cts[, grp == g, drop = FALSE]),
+                numeric(nrow(cts)))
+  rownames(cts) <- gene_ids
+  colnames(cts) <- first_name
+  coldata <- coldata[first_name, ]
+  stopifnot(all(rownames(coldata) == colnames(cts)))
+}
+
+message(">>> ", ncol(cts), " samples; plants per line x treatment:")
+print(table(coldata$line_ID, coldata$trt))
+
+# Indicator columns for the interaction model (see REVISION NOTES)
+coldata$DW   <- as.numeric(coldata$trt == "DW")
+coldata$DW_D <- as.numeric(coldata$trt == "DW" & coldata$lineage == "D")
+coldata$DW_H <- as.numeric(coldata$trt == "DW" & coldata$lineage == "H")
+str(coldata)
 
 message(">>> saving cts and coldata")
 
-# save these tables as resources in the GitHub repo
 write.table(coldata, file.path(drt_out, "coldata.txt"),
             quote = FALSE, sep = "\t", col.names = FALSE)
 
 write.table(cts, file = file.path(drt_out, "cts.txt"),
             quote = FALSE, sep = "\t")
 
-# Building dds objects for full dataset and for interaction design
-# Notes on Design: additive effects look at first item while controlling for the effects of the second item, and vise versa
-# If you want to pull specific contrasts from different treatment groups (ie 'results()'), make sure they're in the design
+# ===========>------- Building dds objects --------<=========== #
+# dds_full : all samples, treatment main effect adjusted for line
+# dds_int  : all samples, within-lineage treatment effects + interactions
+# dds_base : well-watered samples only, lineage baseline differences
 
-message(">>> building dds object for full treatment effect")
-message("design = ~ lineage + trt")
-
+message(">>> building dds_full: design = ~ line_ID + trt")
 dds_full <- DESeqDataSetFromMatrix(countData = cts,
-                              colData = coldata,
-                              design = ~ lineage + trt)
+                                   colData = coldata,
+                                   design = ~ line_ID + trt)
 
-message(">>>  building dds object with interaction design")
-message("design = ~ lineage + trt + lineage:trt")
-
+message(">>> building dds_int: design = ~ line_ID + DW + DW_D + DW_H")
 dds_int <- DESeqDataSetFromMatrix(countData = cts,
-                              colData = coldata,
-                              design = ~ lineage + trt + lineage:trt)
+                                  colData = coldata,
+                                  design = ~ line_ID + DW + DW_D + DW_H)
 
-# Alter the below factor levels based on experiment design
-# These should be the values in coldata
+message(">>> building dds_base: well-watered samples only, design = ~ lineage")
+ww_samples <- rownames(coldata)[coldata$trt == "WW"]
+dds_base <- DESeqDataSetFromMatrix(countData = cts[, ww_samples],
+                                   colData = droplevels(coldata[ww_samples, ]),
+                                   design = ~ lineage)
 
-message(">>> defining factor levels for both dds objects")
-
-dds_full$lineage <- factor(dds_full$lineage, levels = c("C","D","H"))
-dds_full$trt  <- factor(dds_full$trt,  levels = c("WW","DW"))
-
-dds_int$lineage <- factor(dds_int$lineage, levels = c("C","D","H"))
-dds_int$trt  <- factor(dds_int$trt,  levels = c("WW","DW"))
-
-# this code is selecting the genes that have normalized counts of more than 10 in at least three samples (replicate groups)
-
-message(">>> subsetting for counts greater than 10 for at least three reps")
-
-keep <- rowSums(counts(dds_full) >= 10) >= 3
-dds_full <- dds_full[keep, ]
-
-keep <- rowSums(counts(dds_int) >= 10) >= 3
-dds_int <- dds_int[keep, ]
+# keep genes with counts >= 10 in at least three samples
+message(">>> subsetting for counts >= 10 in at least three samples")
+filter_genes <- function(d) d[rowSums(counts(d) >= 10) >= 3, ]
+dds_full <- filter_genes(dds_full)
+dds_int  <- filter_genes(dds_int)
+dds_base <- filter_genes(dds_base)
 
 # PERFORM DESEQ2 analysis:
-
 message(">>> performing full analysis")
 dds_full <- DESeq(dds_full)
-
-# Save the main dds object
 saveRDS(dds_full, file = file.path(drt_out, "dds_full.rds"))
 
 message(">>> performing interaction analysis")
 dds_int <- DESeq(dds_int)
-
-# Save the interaction dds object
 saveRDS(dds_int, file = file.path(drt_out, "dds_int.rds"))
+
+message(">>> performing baseline (well-watered only) analysis")
+dds_base <- DESeq(dds_base)
+saveRDS(dds_base, file = file.path(drt_out, "dds_base.rds"))
+
+message(">>> coefficients in dds_int:")
+print(resultsNames(dds_int))
+stopifnot(all(c("DW", "DW_D", "DW_H") %in% resultsNames(dds_int)))
+stopifnot(all(c("lineage_D_vs_C", "lineage_H_vs_C") %in% resultsNames(dds_base)))
 
 # ===========>------- Generating Results --------<=========== #
 
-# in contrast, the last item is the baseline
-# this won't work if the contrast you're running wasn't in the initial design
-# Main questions:
-# 1. What genes are differentially expressed under drought stress in all samples?
-# 2. What genes are differentially expressed between control and treated lineages?
-# 3. Are there differences in expression between the untreated lineages?
+# Helper: summary -> ashr shrinkage -> sig table (padj < sig_padj & |LFC| > sig_lfc)
+# Log fold shrinkage gives more robust results for low-count genes; the strict
+# H0 of |LFC| > 2 is only used for the all-sample treatment effect (res_trt).
+shrink_and_save <- function(dds, res, stub) {
+  summary(res)
+  resLFC <- lfcShrink(dds, res = res, type = "ashr")
+  summary(resLFC)
+  sig <- as.data.frame(resLFC)
+  sig <- sig[which(sig$padj < sig_padj & abs(sig$log2FoldChange) > sig_lfc), ]
+  sig <- sig[order(sig$padj), ]
+  message(">>> ", stub, ": ", nrow(sig), " significant genes")
+  write.table(sig, file = file.path(drt_out, paste0(stub, ".txt")),
+              quote = FALSE, sep = "\t")
+  resLFC
+}
 
-message(">>> building results for treatment contrast using full dds object")
+# --------<======= All-sample treatment effect (DW vs WW, adjusted for line) ==========>---------- #
+
+message(">>> treatment contrast using dds_full")
 message('contrast=c("trt", "DW", "WW")')
 message("lfcThreshold: 2, alpha: 0.01")
 
 res_trt <- results(dds_full,
                    lfcThreshold = 2,
                    alpha = 0.01,
-                   contrast=c("trt", "DW", "WW"))
+                   contrast = c("trt", "DW", "WW"))
 
 summary(res_trt)
 
-### Significant genes for line contrast
 sig_trt_all <- as.data.frame(res_trt)
 sig_trt_all <- sig_trt_all[which(sig_trt_all$padj < 0.01 & abs(sig_trt_all$log2FoldChange) > 2), ]
 sig_trt_all <- sig_trt_all[order(sig_trt_all$padj), ]
-
-# View them
-print(sig_trt_all)
-
-# save them
-write.table(sig_trt_all, file = file.path(drt_out, "sig_trt_all.txt"), 
+write.table(sig_trt_all, file = file.path(drt_out, "sig_trt_all.txt"),
             quote = FALSE, sep = "\t")
-
-# Save the full results object
 saveRDS(res_trt, file = file.path(drt_out, "res_trt.rds"))
 
-# --------<======= Drought Stressed Lines ==========>---------- #
+# --------<======= Drought treatment effects within each lineage ==========>---------- #
+# 1. C DW vs C WW   (coefficient DW)
+# 2. D DW vs D WW   (DW + DW_D)
+# 3. H DW vs H WW   (DW + DW_H)
 
-message(">>> generating results for the interaction dds object")
-message('name = "lineageD.trtDW"')
-message("alpha: 0.05")
+message(">>> C DW vs C WW")
+res_ctl_trt <- results(dds_int, name = "DW", alpha = 0.05)
+resLFC_trt_ctl <- shrink_and_save(dds_int, res_ctl_trt, "sig_trt_ctl")
 
-res_interaction_drt <- results(
-  dds_int,
-  name = "lineageD.trtDW",
-  alpha = 0.05
-)
+message(">>> D DW vs D WW")
+res_drt_trt <- results(dds_int, contrast = list(c("DW", "DW_D")), alpha = 0.05)
+resLFC_trt_drt <- shrink_and_save(dds_int, res_drt_trt, "sig_trt_drt")
 
-summary(res_interaction_drt)
+message(">>> H DW vs H WW")
+res_hrb_trt <- results(dds_int, contrast = list(c("DW", "DW_H")), alpha = 0.05)
+resLFC_trt_hrb <- shrink_and_save(dds_int, res_hrb_trt, "sig_trt_hrb")
 
-# Log fold shrinkage (more robust results)
-# The above results are not following the strict H0 of lfc > |±2|
-# Using LFC shrinkage will give more robust results, especially for low count genes
-# Following up with the post-hoc thresholds below will give a more accurate list of significant genes
-# that may have been missed in the strict H0 test above. This is especially important for TE expression
+# --------<======= Baseline lineage differences (well-watered only) ==========>---------- #
+# 4. D WW vs C WW
+# 5. H WW vs C WW
+# From dds_base (~ lineage, WW plants only): each plant is a replicate of its
+# lineage, so line-to-line variation is part of the error term.
 
-message(">>> performing log fold shrinkage")
+message(">>> D WW vs C WW")
+res_drt_baseline <- results(dds_base, contrast = c("lineage", "D", "C"), alpha = 0.05)
+resLFC_baseline_drt <- shrink_and_save(dds_base, res_drt_baseline, "sig_baseline_drt")
 
-resLFC_interaction_drt <- lfcShrink(dds_int,
-                              res = res_interaction_drt,
-                              type = "ashr")
+message(">>> H WW vs C WW")
+res_hrb_baseline <- results(dds_base, contrast = c("lineage", "H", "C"), alpha = 0.05)
+resLFC_baseline_hrb <- shrink_and_save(dds_base, res_hrb_baseline, "sig_baseline_hrb")
 
-summary(resLFC_interaction_drt)
+# --------<======= Lineage x drought interactions ==========>---------- #
+# 6. (D DW - D WW) - (C DW - C WW)   (coefficient DW_D)
+# 7. (H DW - H WW) - (C DW - C WW)   (coefficient DW_H)
 
-### Significant genes for drought lineage contrast
-message(">>> generating significant genes for the treated drought lineage")
+message(">>> (D DW - D WW) - (C DW - C WW)")
+res_interaction_drt <- results(dds_int, name = "DW_D", alpha = 0.05)
+resLFC_interaction_drt <- shrink_and_save(dds_int, res_interaction_drt, "sig_drt_genes")
 
-sig_drt_genes <- as.data.frame(resLFC_interaction_drt)
-sig_drt_genes <- sig_drt_genes[which(sig_drt_genes$padj < 0.01 &
-                                      abs(sig_drt_genes$log2FoldChange) > 2), ]
-sig_drt_genes <- sig_drt_genes[order(sig_drt_genes$padj), ]
-
-# View them
-print(sig_drt_genes)
-
-# save them
-write.table(sig_drt_genes, file = file.path(drt_out, "sig_drt_genes.txt"), 
-            quote = FALSE, sep = "\t")
-
-# -------<======= Herbicide Stressed Lines ========>-------- #
-
-message(">>> generating results for the treated herbicide lineage")
-message('name = "lineageH.trtDW"')
-message("alpha: 0.05")
-
-res_interaction_hrb <- results(
-  dds_int,
-  name = "lineageH.trtDW",
-  alpha = 0.05
-)
-
-summary(res_interaction_hrb)
-
-resLFC_interaction_hrb <- lfcShrink(dds_int,
-                              res = res_interaction_hrb,
-                              type = "ashr")
-
-summary(resLFC_interaction_hrb)
-
-### Significant genes for herbicide contrast
-sig_herb_genes <- as.data.frame(resLFC_interaction_hrb)
-sig_herb_genes <- sig_herb_genes[which(sig_herb_genes$padj < 0.01 &
-                                              abs(sig_herb_genes$log2FoldChange) > 2), ]
-sig_herb_genes <- sig_herb_genes[order(sig_herb_genes$padj), ]
-
-# View them
-print(sig_herb_genes)
-
-# save them
-write.table(sig_herb_genes, file = file.path(drt_out, "sig_herb_genes.txt"), 
-            quote = FALSE, sep = "\t")
-
-# -------<======= Within-lineage treatment response ========>-------- #
-
-message(">>> generating within-lineage treatment response for drought lineage")
-message('contrast = list(c("trt_DW_vs_WW","lineageD.trtDW"))')
-message("alpha: 0.05")
-
-res_drt_trt <- results(
-  dds_int,
-  contrast = list(c("trt_DW_vs_WW", "lineageD.trtDW")),
-  alpha = 0.05
-)
-
-summary(res_drt_trt)
-
-resLFC_trt_drt <- lfcShrink(dds_int,
-                              res = res_drt_trt,
-                              type = "ashr")
-
-summary(resLFC_trt_drt)
-
-### Significant genes for drought lineage contrast
-sig_trt_drt <- as.data.frame(resLFC_trt_drt)
-sig_trt_drt <- sig_trt_drt[which(sig_trt_drt$padj < 0.01 &
-                                      abs(sig_trt_drt$log2FoldChange) > 2), ]
-sig_trt_drt <- sig_trt_drt[order(sig_trt_drt$padj), ]
-
-# View them
-print(sig_trt_drt)
-
-# save them
-write.table(sig_trt_drt, file = file.path(drt_out, "sig_trt_drt.txt"),
-            quote = FALSE, sep = "\t")
-
-message(">>> generating within-lineage treatment response for herbicide lineage")
-message('contrast = list(c("trt_DW_vs_WW", "lineageH.trtDW"))')
-message("alpha: 0.05")
-
-res_hrb_trt <- results(
-  dds_int,
-  contrast = list(c("trt_DW_vs_WW", "lineageH.trtDW")),
-  alpha = 0.05
-)
-
-summary(res_hrb_trt)
-
-resLFC_trt_hrb <- lfcShrink(dds_int,
-                              res = res_hrb_trt,
-                              type = "ashr")
-
-summary(resLFC_trt_hrb)
-
-### Significant genes for herbicide lineage contrast
-sig_trt_hrb <- as.data.frame(resLFC_trt_hrb)
-sig_trt_hrb <- sig_trt_hrb[which(sig_trt_hrb$padj < 0.01 &
-                                      abs(sig_trt_hrb$log2FoldChange) > 2), ]
-sig_trt_hrb <- sig_trt_hrb[order(sig_trt_hrb$padj), ]
-
-# View them
-print(sig_trt_hrb)
-
-# save them
-write.table(sig_trt_hrb, file = file.path(drt_out, "sig_trt_hrb.txt"), 
-            quote = FALSE, sep = "\t")
-
-
-# -------<======= Differences between lineages in well-watered samples ========>-------- #
-# Constitutive (baseline) lineage differences: D vs C and H vs C under WW.
-# In the interaction model the lineage main effect is the difference at the
-# REFERENCE treatment (WW), so these are untreated-plant comparisons.
-# Mirrors sig_baseline_drt / sig_baseline_hrb in Pinox_DESeq2.R.
-
-stopifnot(levels(dds_int$trt)[1] == "WW")   # WW must be the reference level
-
-message(">>> generating baseline expression results for drought lineage (WW)")
-message('contrast = c("lineage", "D", "C")')
-message("alpha: 0.05")
-
-res_drt_baseline <- results(
-  dds_int,
-  contrast = c("lineage", "D", "C"),
-  alpha = 0.05
-)
-
-summary(res_drt_baseline)
-
-resLFC_baseline_drt <- lfcShrink(dds_int,
-                                 res = res_drt_baseline,
-                                 type = "ashr")
-
-summary(resLFC_baseline_drt)
-
-### Significant genes for drought lineage baseline contrast
-sig_baseline_drt <- as.data.frame(resLFC_baseline_drt)
-sig_baseline_drt <- sig_baseline_drt[which(sig_baseline_drt$padj < 0.01 &
-                                             abs(sig_baseline_drt$log2FoldChange) > 2), ]
-sig_baseline_drt <- sig_baseline_drt[order(sig_baseline_drt$padj), ]
-
-# View them
-print(sig_baseline_drt)
-
-# save them
-write.table(sig_baseline_drt, file = file.path(drt_out, "sig_baseline_drt.txt"),
-            quote = FALSE, sep = "\t")
-
-message(">>> generating baseline expression results for herbicide lineage (WW)")
-message('contrast = c("lineage", "H", "C")')
-message("alpha: 0.05")
-
-res_hrb_baseline <- results(
-  dds_int,
-  contrast = c("lineage", "H", "C"),
-  alpha = 0.05
-)
-
-summary(res_hrb_baseline)
-
-resLFC_baseline_hrb <- lfcShrink(dds_int,
-                                 res = res_hrb_baseline,
-                                 type = "ashr")
-
-summary(resLFC_baseline_hrb)
-
-### Significant genes for herbicide lineage baseline contrast
-sig_baseline_hrb <- as.data.frame(resLFC_baseline_hrb)
-sig_baseline_hrb <- sig_baseline_hrb[which(sig_baseline_hrb$padj < 0.01 &
-                                             abs(sig_baseline_hrb$log2FoldChange) > 2), ]
-sig_baseline_hrb <- sig_baseline_hrb[order(sig_baseline_hrb$padj), ]
-
-# View them
-print(sig_baseline_hrb)
-
-# save them
-write.table(sig_baseline_hrb, file = file.path(drt_out, "sig_baseline_hrb.txt"),
-            quote = FALSE, sep = "\t")
-
+message(">>> (H DW - H WW) - (C DW - C WW)")
+res_interaction_hrb <- results(dds_int, name = "DW_H", alpha = 0.05)
+resLFC_interaction_hrb <- shrink_and_save(dds_int, res_interaction_hrb, "sig_herb_genes")
 
 # Save the subset results objects
 message(">>> saving results objects")
 
 saveRDS(resLFC_interaction_hrb, file = file.path(drt_out, "resLFC_interaction_hrb.rds"))
 saveRDS(resLFC_interaction_drt, file = file.path(drt_out, "resLFC_interaction_drt.rds"))
-saveRDS(resLFC_trt_drt, file = file.path(drt_out, "resLFC_trt_drt.rds"))
-saveRDS(resLFC_trt_hrb, file = file.path(drt_out, "resLFC_trt_hrb.rds"))
-saveRDS(resLFC_baseline_drt, file = file.path(drt_out, "resLFC_baseline_drt.rds"))
-saveRDS(resLFC_baseline_hrb, file = file.path(drt_out, "resLFC_baseline_hrb.rds"))
+saveRDS(resLFC_trt_ctl,         file = file.path(drt_out, "resLFC_trt_ctl.rds"))
+saveRDS(resLFC_trt_drt,         file = file.path(drt_out, "resLFC_trt_drt.rds"))
+saveRDS(resLFC_trt_hrb,         file = file.path(drt_out, "resLFC_trt_hrb.rds"))
+saveRDS(resLFC_baseline_drt,    file = file.path(drt_out, "resLFC_baseline_drt.rds"))
+saveRDS(resLFC_baseline_hrb,    file = file.path(drt_out, "resLFC_baseline_hrb.rds"))
+
+# ===========>------- Master table of all contrasts --------<=========== #
+# Same layout as master_results_all_contrasts.csv in Pinox_DESeq2.R
+
+format_contrast <- function(res_obj, prefix, padj_thresh = 0.01, lfc_thresh = 2) {
+  df <- as.data.frame(res_obj) %>%
+    rownames_to_column(var = "gene_id") %>%
+    dplyr::select(gene_id, log2FoldChange, pvalue, padj) %>%
+    mutate(
+      is_sig = !is.na(padj) & padj < padj_thresh & abs(log2FoldChange) > lfc_thresh
+    )
+  colnames(df)[-1] <- paste(prefix, colnames(df)[-1], sep = "_")
+  return(df)
+}
+
+master_table <- list(
+  format_contrast(res_trt,                "trt_main"),
+  format_contrast(resLFC_trt_ctl,         "trt_ctl"),
+  format_contrast(resLFC_trt_drt,         "trt_drt"),
+  format_contrast(resLFC_trt_hrb,         "trt_hrb"),
+  format_contrast(resLFC_baseline_drt,    "base_drt"),
+  format_contrast(resLFC_baseline_hrb,    "base_hrb"),
+  format_contrast(resLFC_interaction_drt, "int_drt"),
+  format_contrast(resLFC_interaction_hrb, "int_hrb")
+) %>%
+  reduce(full_join, by = "gene_id")
+
+sig_cols <- grep("_is_sig$", colnames(master_table), value = TRUE)
+master_table$total_sig_contrasts <- rowSums(master_table[, sig_cols], na.rm = TRUE)
+
+write.table(master_table,
+            file = file.path(drt_out, "master_results_all_contrasts.csv"),
+            quote = FALSE, sep = ",", row.names = FALSE)
+
 message(">>> DESeq2 analysis complete")

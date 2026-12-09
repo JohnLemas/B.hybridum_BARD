@@ -18,7 +18,7 @@ for (package in packages) {
 
 # Set the working directory:
 message("setting working directory")
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 pin_out <- "03_outputs/04_DESeq2/Pinoxaden_results"
 if (!dir.exists(pin_out)) {
   dir.create(pin_out, recursive = TRUE)
@@ -400,6 +400,38 @@ print(sig_trt_hrb)
 write.table(sig_trt_hrb, file = file.path(pin_out, "sig_trt_hrb.txt"),
             quote = FALSE, sep = "\t")
 
+# -------<======= Control lineage pinoxaden response ========>-------- #
+# Control lineage's OWN Control -> Pinoxaden response (the treatment main effect
+# at the reference lineage): "Control Pinoxaden vs Control Control".
+
+message("generating pinoxaden response for control lineage")
+message('name = "trt_Pinoxaden_vs_Control"')
+message("alpha: 0.05")
+
+res_ctl_trt <- results(
+  dds_int,
+  name = "trt_Pinoxaden_vs_Control",
+  alpha = 0.05
+)
+
+summary(res_ctl_trt)
+
+resLFC_trt_ctl <- lfcShrink(dds_int,
+                            res = res_ctl_trt,
+                            type = "ashr")
+
+summary(resLFC_trt_ctl)
+
+sig_trt_ctl <- as.data.frame(resLFC_trt_ctl)
+sig_trt_ctl <- sig_trt_ctl[which(sig_trt_ctl$padj < pin_padj_cut &
+                                   abs(sig_trt_ctl$log2FoldChange) > pin_lfc_cut), ]
+sig_trt_ctl <- sig_trt_ctl[order(sig_trt_ctl$padj), ]
+
+print(sig_trt_ctl)
+
+write.table(sig_trt_ctl, file = file.path(pin_out, "sig_trt_ctl.txt"),
+            quote = FALSE, sep = "\t")
+
 # Save the subset results objects
 saveRDS(resLFC_interaction_hrb, file = file.path(pin_out, "resLFC_interaction_hrb.rds"))
 saveRDS(resLFC_interaction_drt, file = file.path(pin_out, "resLFC_interaction_drt.rds"))
@@ -407,6 +439,7 @@ saveRDS(resLFC_baseline_drt, file = file.path(pin_out, "resLFC_baseline_drt.rds"
 saveRDS(resLFC_baseline_hrb, file = file.path(pin_out, "resLFC_baseline_hrb.rds"))
 saveRDS(resLFC_trt_drt, file = file.path(pin_out, "resLFC_trt_drt.rds"))
 saveRDS(resLFC_trt_hrb, file = file.path(pin_out, "resLFC_trt_hrb.rds"))
+saveRDS(resLFC_trt_ctl, file = file.path(pin_out, "resLFC_trt_ctl.rds"))
 
 library(tidyverse)
 
@@ -432,9 +465,10 @@ c4 <- format_contrast(resLFC_baseline_drt, "base_drt")
 c5 <- format_contrast(resLFC_baseline_hrb, "base_hrb")
 c6 <- format_contrast(resLFC_trt_drt, "trt_drt")
 c7 <- format_contrast(resLFC_trt_hrb, "trt_hrb")
+c8 <- format_contrast(resLFC_trt_ctl, "trt_ctl")
 
 # 3. Merge all contrasts into a single master table
-master_table <- list(c1, c2, c3, c4, c5, c6, c7) %>%
+master_table <- list(c1, c2, c3, c4, c5, c6, c7, c8) %>%
   reduce(full_join, by = "gene_id")
 
 # 4. Add a summary column for total contrasts passed per gene
