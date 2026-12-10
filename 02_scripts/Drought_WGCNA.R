@@ -47,7 +47,7 @@ for (package in required_packages) {
 }
 
 # Set environment
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 outdir <- "03_outputs/04_DESeq2/Drought_WGCNA"
 if (!dir.exists(outdir)) dir.create(outdir, recursive = TRUE) 
 
@@ -111,6 +111,14 @@ enableWGCNAThreads(nThreads = 12)
 # Protect and override namespace safely
 tmp_cor <- cor; cor <- WGCNA::cor
 
+# The TOM files are ~3 GB for this dataset and nothing later in this script
+# reads them. Writing them into the OneDrive folder can fill the disk / stall
+# sync. Leave FALSE unless you need the TOMs (e.g. for Cytoscape export); if
+# TRUE, point tom_base at a LOCAL, non-OneDrive folder with free space.
+save_tom <- FALSE
+tom_base <- file.path(path.expand("~"), "wgcna_tom", "drought_TOM")
+if (save_tom) dir.create(dirname(tom_base), recursive = TRUE, showWarnings = FALSE)
+
 net <- blockwiseModules(geneCount, 
                         power = softPower, 
                         corType = "pearson",
@@ -122,8 +130,8 @@ net <- blockwiseModules(geneCount,
                         mergeCutHeight = 0.25,
                         numericLabels = TRUE, 
                         pamRespectsDendro = FALSE,
-                        saveTOMs = TRUE,
-                        saveTOMFileBase = "/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD/03_outputs/04_DESeq2/Drought_WGCNA/drought_TOM",
+                        saveTOMs = save_tom,
+                        saveTOMFileBase = tom_base,
                         verbose = 3,
                         nThreads = 12)
 
@@ -155,6 +163,8 @@ correlation_metadata <- read.table(file = "01_inputs/drought_corr_metadata.txt",
 # variable of primary interest here and correlation_metadata.txt doesn't
 # include it. coldata is guaranteed to be in the same sample order as
 # geneCount/MEs since it comes directly from `dds`.
+stopifnot(nrow(correlation_metadata) == nrow(geneCount),
+          nrow(coldata) == nrow(geneCount))
 correlation_metadata$trt_DW <- as.numeric(coldata$trt == "DW")
 
 moduleTraitcor    <- cor(MEs, correlation_metadata, use = "p")
@@ -174,7 +184,7 @@ dev.off()
 # 8. EIGENGENE EXPRESSION PLOTS
 coldata_augmented <- coldata %>%
   rownames_to_column("Sample") %>%
-  mutate(treatment_group = factor(paste(line, trt, sep = "_")))
+  mutate(treatment_group = factor(paste(line_ID, trt, sep = "_")))
 
 # Order treatment groups (UT then T)
 ordered_groups <- coldata_augmented %>%

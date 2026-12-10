@@ -18,8 +18,10 @@
 #  - Baseline lineage differences (D WW vs C WW, H WW vs C WW) come from a
 #    separate well-watered-only model, ~ lineage, so plants (not the 6 fixed
 #    lines) supply the error for the lineage comparison.
-#  - Duplicate libraries (the four *_BC samples = same plant as 1, 16, 62, 71)
-#    are summed into their original sample so each plant counts once.
+#  - The four *_BC samples (same plant as 1, 16, 62, 71) are batch-correction
+#    libraries run to even out measurement between sequencing runs. They are
+#    KEPT by default (collapse_bc <- FALSE) so all 144 samples flow downstream
+#    (WGCNA etc.). Set collapse_bc <- TRUE to sum them into the original plant.
 #  - New output: resLFC_trt_ctl.rds / sig_trt_ctl.txt (C DW vs C WW).
 #  - New output: master_results_all_contrasts.csv (all contrasts in one table).
 #  - File names of all pre-existing outputs are unchanged.
@@ -46,8 +48,9 @@ if (!dir.exists(drt_out)) {
   dir.create(drt_out, recursive = TRUE)
 }
 
-# Set to FALSE to keep the *_BC libraries as separate samples (old behaviour)
-collapse_bc <- TRUE
+# FALSE = keep the *_BC batch-correction libraries as separate samples (144 samples,
+# matches downstream scripts). TRUE = sum each into its original plant (140 samples).
+collapse_bc <- FALSE
 
 # Significance call used for every sig_*.txt file
 sig_padj <- 0.01
