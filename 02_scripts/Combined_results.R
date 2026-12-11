@@ -24,12 +24,16 @@ suppressPackageStartupMessages({
 })
 
 # ============================== CONFIG ========================================
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 
-drt_dir <- "03_outputs/04_DESeq2/Drought_results"
-pin_dir <- "03_outputs/04_DESeq2/Pinoxaden_results"
-out_dir <- "03_outputs/05_overlap"
+run <- "frac"                                   # "frac" or "uniq" (reads *_uniq results, writes 05_overlap_uniq)
+sfx <- if (run == "uniq") "_uniq" else ""
+
+drt_dir <- paste0("03_outputs/04_DESeq2/Drought_results", sfx)
+pin_dir <- paste0("03_outputs/04_DESeq2/Pinoxaden_results", sfx)
+out_dir <- paste0("03_outputs/05_overlap", sfx)
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+try(system(paste("df -h", shQuote(out_dir))), silent = TRUE)   # free space where outputs are written
 
 iprscan_file <- "01_inputs/BraHy_463_v1.2.tsv"
 
@@ -60,9 +64,11 @@ not_de_lfc  <- 0.5
 sets_cfg <- tribble(
   ~set,        ~experiment, ~type,         ~kind, ~path,                                        ~contrast,
   "Drt_all",   "drought",   "response",    "dds", file.path(drt_dir, "dds_full.rds"),            "trt,DW,WW",
+  "Drt_C",     "drought",   "response",    "rds", file.path(drt_dir, "resLFC_trt_ctl.rds"),      NA_character_,
   "Drt_D",     "drought",   "response",    "rds", file.path(drt_dir, "resLFC_trt_drt.rds"),      NA_character_,
   "Drt_H",     "drought",   "response",    "rds", file.path(drt_dir, "resLFC_trt_hrb.rds"),      NA_character_,
   "Pin_all",   "pinoxaden", "response",    "dds", file.path(pin_dir, "dds_full.rds"),            "trt,Pinoxaden,Control",
+  "Pin_C",     "pinoxaden", "response",    "rds", file.path(pin_dir, "resLFC_trt_ctl.rds"),      NA_character_,
   "Pin_D",     "pinoxaden", "response",    "rds", file.path(pin_dir, "resLFC_trt_drt.rds"),      NA_character_,
   "Pin_H",     "pinoxaden", "response",    "rds", file.path(pin_dir, "resLFC_trt_hrb.rds"),      NA_character_,
   "DrtInt_D",  "drought",   "interaction", "rds", file.path(drt_dir, "resLFC_interaction_drt.rds"), NA_character_,
@@ -77,7 +83,7 @@ sets_cfg <- tribble(
 
 # Which sets go into which UpSet figure (drawn for each tier x any/up/down)
 panels <- list(
-  response        = c("Drt_all", "Drt_D", "Drt_H", "Pin_all", "Pin_D", "Pin_H"),
+  response        = c("Drt_all", "Drt_C", "Drt_D", "Drt_H", "Pin_all", "Pin_C", "Pin_D", "Pin_H"),
   lineage_effects = c("DrtInt_D", "DrtInt_H", "PinInt_D", "PinInt_H",
                       "DrtBase_D", "DrtBase_H", "PinBase_D", "PinBase_H")
 )
@@ -85,6 +91,7 @@ panels <- list(
 # Drought-vs-pinoxaden pairs for the LFC concordance check
 pairs_cfg <- tribble(
   ~drt,       ~pin,
+  "Drt_C",    "Pin_C",
   "Drt_D",    "Pin_D",
   "Drt_H",    "Pin_H",
   "Drt_all",  "Pin_all"
@@ -104,7 +111,8 @@ load_res <- function(set, kind, path, contrast) {
   if (kind == "rds") return(readRDS(path))
 
   cache <- file.path(out_dir, paste0("cache_", set, ".rds"))   # delete to recompute
-  if (file.exists(cache)) return(readRDS(cache))
+  # reuse the cache only if it is newer than the dds it was computed from
+  if (file.exists(cache) && file.mtime(cache) > file.mtime(path)) return(readRDS(cache))
 
   message("Computing ", set, " from ", path, " (", contrast, ")")
   dds <- readRDS(path)
@@ -153,6 +161,7 @@ write_csv(set_sizes, file.path(out_dir, "set_sizes_by_tier.csv"))
 # ---- 2. UpSet plots ----------------------------------------------------------
 # up/down panels only count a gene if it moves in that direction, so
 # opposite-direction calls are never counted as "shared".
+failed_plots <- character()
 make_upset <- function(d_long, tier, panel_name, keys, dir_filter = c("any", "up", "down")) {
   dir_filter <- match.arg(dir_filter)
   d <- d_long %>% filter(set %in% keys)
@@ -166,14 +175,24 @@ make_upset <- function(d_long, tier, panel_name, keys, dir_filter = c("any", "up
     return(invisible(NULL))
   }
 
-  pdf(file.path(out_dir, sprintf("upset_%s_%s_%s.pdf", tier, panel_name, dir_filter)),
-      width = 11, height = 6)
-  print(upset(fromList(lst), sets = names(lst), keep.order = TRUE,
-              nintersects = 40, order.by = "freq",
-              mb.ratio = c(0.6, 0.4), text.scale = 1.3,
-              mainbar.y.label = sprintf("Intersection size (%s, %s)", tier, dir_filter),
-              sets.x.label = "DE genes"))
-  dev.off()
+  f <- file.path(out_dir, sprintf("upset_%s_%s_%s.pdf", tier, panel_name, dir_filter))
+  # A failed write (full disk, OneDrive lock, file open elsewhere) is reported and
+  # skipped instead of halting the script, so the tables below still get written.
+  ok <- tryCatch({
+    pdf(f, width = 11, height = 6)
+    print(upset(fromList(lst), sets = names(lst), keep.order = TRUE,
+                nintersects = 40, order.by = "freq",
+                mb.ratio = c(0.6, 0.4), text.scale = 1.3,
+                mainbar.y.label = sprintf("Intersection size (%s, %s)", tier, dir_filter),
+                sets.x.label = "DE genes"))
+    dev.off()
+    TRUE
+  }, error = function(e) {
+    warning("Could not write ", f, ": ", conditionMessage(e), call. = FALSE)
+    FALSE
+  }, finally = try(graphics.off(), silent = TRUE))
+  if (!ok) failed_plots <<- c(failed_plots, f)
+  invisible(ok)
 }
 
 for (tr in names(de_by_tier)) {
@@ -182,6 +201,10 @@ for (tr in names(de_by_tier)) {
       make_upset(de_by_tier[[tr]], tr, p, panels[[p]], dr)
     }
   }
+}
+if (length(failed_plots) > 0) {
+  warning(length(failed_plots), " UpSet PDF(s) could not be written; check free disk space / ",
+          "OneDrive status for ", out_dir, ". First failure: ", failed_plots[1])
 }
 
 

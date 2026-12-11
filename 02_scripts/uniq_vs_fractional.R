@@ -21,7 +21,7 @@ suppressPackageStartupMessages({
 })
 
 # ============================== CONFIG ========================================
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 
 frac_dir <- "03_outputs/05_overlap"
 uniq_dir <- "03_outputs/05_overlap_uniq"
@@ -152,9 +152,11 @@ uniq %>%
 sets <- tribble(
   ~set,        ~path_f,                                          ~path_u,
   "Drt_all",   file.path(frac_dir, "cache_Drt_all.rds"),          file.path(uniq_dir, "cache_Drt_all.rds"),
+  "Drt_C",     file.path(d_f, "resLFC_trt_ctl.rds"),              file.path(d_u, "resLFC_trt_ctl.rds"),
   "Drt_D",     file.path(d_f, "resLFC_trt_drt.rds"),              file.path(d_u, "resLFC_trt_drt.rds"),
   "Drt_H",     file.path(d_f, "resLFC_trt_hrb.rds"),              file.path(d_u, "resLFC_trt_hrb.rds"),
   "Pin_all",   file.path(frac_dir, "cache_Pin_all.rds"),          file.path(uniq_dir, "cache_Pin_all.rds"),
+  "Pin_C",     file.path(p_f, "resLFC_trt_ctl.rds"),              file.path(p_u, "resLFC_trt_ctl.rds"),
   "Pin_D",     file.path(p_f, "resLFC_trt_drt.rds"),              file.path(p_u, "resLFC_trt_drt.rds"),
   "Pin_H",     file.path(p_f, "resLFC_trt_hrb.rds"),              file.path(p_u, "resLFC_trt_hrb.rds"),
   "DrtInt_D",  file.path(d_f, "resLFC_interaction_drt.rds"),      file.path(d_u, "resLFC_interaction_drt.rds"),

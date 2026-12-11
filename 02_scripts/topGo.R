@@ -21,7 +21,7 @@ suppressPackageStartupMessages({
 })
 
 # ============================== CONFIG ========================================
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 
 overlap_dir <- "03_outputs/05_overlap"
 out_dir     <- "03_outputs/06_topGO"

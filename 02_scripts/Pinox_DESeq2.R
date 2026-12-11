@@ -19,7 +19,13 @@ for (package in packages) {
 # Set the working directory:
 message("setting working directory")
 setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
-pin_out <- "03_outputs/04_DESeq2/Pinoxaden_results"
+# "frac" = fractional multimapper counts (counts_multi.txt, primary)
+# "uniq" = unique-only counts (counts_unique.txt) -> writes to *_results_uniq
+run <- "frac"
+sfx <- if (run == "uniq") "_uniq" else ""
+counts_file <- if (run == "uniq") "03_outputs/03_featureCounts/counts_unique.txt" else
+                                   "03_outputs/03_featureCounts/counts_multi.txt"
+pin_out <- paste0("03_outputs/04_DESeq2/Pinoxaden_results", sfx)
 if (!dir.exists(pin_out)) {
   dir.create(pin_out, recursive = TRUE)
 }
@@ -28,7 +34,7 @@ if (!dir.exists(pin_out)) {
 
 # Import the counts data file
 message("importing counts from featureCounts")
-countsData <- read.table(file = "03_outputs/03_featureCounts/counts_multi.txt", header = FALSE, row.names = 1, skip = 2)
+countsData <- read.table(file = counts_file, header = FALSE, row.names = 1, skip = 2)
 
 # Read in the metadata
 message("importing metadata")

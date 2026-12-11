@@ -28,7 +28,7 @@ suppressPackageStartupMessages({
 })
 
 # ============================== CONFIG ========================================
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 
 run <- "frac"                                   # "frac" or "uniq"
 sfx <- if (run == "uniq") "_uniq" else ""
@@ -63,6 +63,8 @@ sets <- tribble(
   ~set,        ~experiment, ~type,         ~path,
   "Drt_all",   "drought",   "response",    file.path(overlap_dir, "cache_Drt_all.rds"),
   "Pin_all",   "pinoxaden", "response",    file.path(overlap_dir, "cache_Pin_all.rds"),
+  "Drt_C",     "drought",   "response",    file.path(d_dir, "resLFC_trt_ctl.rds"),
+  "Pin_C",     "pinoxaden", "response",    file.path(p_dir, "resLFC_trt_ctl.rds"),
   "DrtInt_D",  "drought",   "interaction", file.path(d_dir, "resLFC_interaction_drt.rds"),
   "DrtInt_H",  "drought",   "interaction", file.path(d_dir, "resLFC_interaction_hrb.rds"),
   "PinInt_D",  "pinoxaden", "interaction", file.path(p_dir, "resLFC_interaction_drt.rds"),

@@ -19,7 +19,7 @@ suppressPackageStartupMessages({
 message("shared_heatmap.R v3: unified lineage/treatment labels, blank column titles")
 
 # ============================== CONFIG ========================================
-setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/Chapter3/B.hybridum_BARD")
+setwd("/Users/jmlemas/Library/CloudStorage/OneDrive-MichiganStateUniversity/Dissertation/BARD/B.hybridum_BARD")
 
 robust_dir <- "03_outputs/07_robustness"
 drt_dir    <- "03_outputs/04_DESeq2/Drought_results"
